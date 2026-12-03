@@ -23,6 +23,10 @@ public struct LoomMetrics {
 }
 
 public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
+    private struct UnderlayStatus: Equatable {
+        let available: Bool
+        let source: String
+    }
     private var storedRuntime: LoomRuntime
     public private(set) var runtime: LoomRuntime {
         get { storedRuntime }
@@ -50,6 +54,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
     var interactionHidden: Set<String> = []
     var raisedView: LoomRaisedView?
     var belowView: LoomBelowView?
+    var rootNativeUnderlay: LoomRootNativeUnderlay?
     var scrollRaisedViews: [ObjectIdentifier: LoomRaisedView] = [:]
     var plugins: [LoomViewPlugin] = []
     var composer: LoomTransformComposer?
@@ -88,6 +93,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             guard committed else { return }
             renderer.detach(runtime.root)
             update(force: true)
+        }
+    }
+    public var allowsRootNativeUnderlays = false {
+        didSet {
+            guard allowsRootNativeUnderlays != oldValue, committed else { return }
+            syncFields()
         }
     }
     private var storedTrust: LoomTrust = .untrusted
@@ -304,7 +315,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
     public private(set) weak var activeElement: Element?
 
     public var backgroundToken = "background" {
-        didSet { content.backgroundColor = appliedTheme.colorOrNil(.token(backgroundToken)) }
+        didSet {
+            content.backgroundColor = appliedTheme.colorOrNil(.token(backgroundToken))
+            if committed, allowsRootNativeUnderlays || hasNativeUnderlays { syncFields() }
+        }
     }
 
     #if DEBUG
@@ -522,7 +536,11 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         themeStats.boundLayers += result.layers
         themeStats.boundProperties += result.properties
         themeStats.reshaped += result.reshaped
-        if result.reshaped > 0 { update(force: true) }
+        if result.reshaped > 0 {
+            update(force: true)
+        } else if allowsRootNativeUnderlays || hasNativeUnderlays {
+            syncFields()
+        }
     }
 
     private func recolorNatives() {
@@ -575,6 +593,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         var listRow: ObjectIdentifier? = nil
     }
     private(set) var natives: [ObjectIdentifier: LoomNativeControl] = [:]
+    private var underlayAvailability: [ObjectIdentifier: UnderlayStatus] = [:]
     private var retiredControls: [AnyObject] = []
     var clipOwners: [ObjectIdentifier: [ObjectIdentifier]] = [:]
     var secretFields: [String: LoomSecretField] = [:]
@@ -887,6 +906,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             }
         }
         natives = [:]
+        underlayAvailability = [:]
         clipOwners = [:]
         nativeStamps = [:]
         hostSlots = [:]
@@ -949,6 +969,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             }
         }
         natives = [:]
+        underlayAvailability = [:]
         clipOwners = [:]
         nativeStamps = [:]
         hostSlots = [:]
@@ -1646,6 +1667,47 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         syncFields(resizeOnly: true)
     }
 
+    private var hasNativeUnderlays: Bool {
+        natives.values.contains { $0 is LoomNativeUnderlayControl }
+    }
+
+    private func hasClearNativeUnderlayPath(_ e: Element) -> Bool {
+        guard (content.backgroundColor?.alpha ?? 0) == 0 else { return false }
+        var node: Element? = e
+        while let current = node {
+            if let background = current.style.background {
+                guard let color = appliedTheme.colorOrNil(background), color.alpha == 0 else { return false }
+            }
+            guard current.style.gradient == .null, current.style.shader == .null, current.style.backdrop == .null,
+                  current.style.hoverColor == nil, current.style.pressColor == nil else { return false }
+            if let layer = current.renderObject as? LoomLayer, let background = layer.groupBackground, background.alpha > 0 { return false }
+            node = current.parent
+        }
+        return true
+    }
+
+    private func canUseRootNativeUnderlay(_ e: Element) -> Bool {
+        guard allowsRootNativeUnderlays, hasClearNativeUnderlayPath(e) else { return false }
+        var node: Element? = e
+        while let current = node {
+            guard !current.kind.isScroll, current.kind != .list, current.kind != .hlist, !current.isLazy,
+                  !current.style.aboveNatives, !current.style.belowNatives else { return false }
+            node = current.parent
+        }
+        return true
+    }
+
+    private func rootNativeUnderlayHost() -> LoomRootNativeUnderlay {
+        if let rootNativeUnderlay {
+            if rootNativeUnderlay.frame != bounds { rootNativeUnderlay.frame = bounds }
+            return rootNativeUnderlay
+        }
+        let view = LoomRootNativeUnderlay(frame: bounds)
+        rootNativeUnderlay = view
+        addSubview(view)
+        return view
+    }
+
     private func hasStableFollowedMediaGeometry(_ e: Element, id: ObjectIdentifier) -> Bool {
         if e.renderObject == nil { return renderer.contentFrame(e) != nil }
         guard let layer = e.renderObject as? LoomLayer, layer.hosted == nil,
@@ -1725,7 +1787,42 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
                 created = true
                 noteFollowCandidate(id, control)
             }
-            if let container, control.view.superview !== container.view.document {
+            let stampSize = layerlessFrame?.size ?? (e.kind == .media ? e.frame.size : .zero)
+            let stamp = NativeStamp(style: e.styleStamp, theme: appliedTheme.identity, size: stampSize,
+                                    listRow: tracksListMoveRows ? listMoveRowOwner(e) : nil)
+            let needsUpdate = created || !resizeOnly || nativeStamps[id] != stamp
+            let rootUnderlaySupported = container == nil && presentationHost == nil && raisedParent == nil && canUseRootNativeUnderlay(e)
+            if let underlay = control as? LoomNativeUnderlayControl {
+                if needsUpdate {
+                    nativeStamps[id] = stamp
+                    control.update(e, theme: appliedTheme, animated: !created)
+                }
+                let available = (container != nil && hasClearNativeUnderlayPath(e)) || rootUnderlaySupported
+                let status = UnderlayStatus(available: available, source: e.style.image)
+                if underlayAvailability[id] != status {
+                    underlayAvailability[id] = status
+                    underlay.underlayAvailabilityChanged(available)
+                }
+                if !available {
+                    control.view.removeFromSuperview()
+                    continue
+                }
+            }
+            let underlayDocument: LoomMediaScrollContainer.Document? = if let container, control is LoomNativeUnderlayControl,
+                let scroll = container.content.superlayer as? ScrollLayer {
+                container.view.underlayDocument(in: self, scroll: scroll)
+            } else { nil }
+            let rootUnderlay = control is LoomNativeUnderlayControl && rootUnderlaySupported ? rootNativeUnderlayHost() : nil
+            if let rootUnderlay, control.view.superview !== rootUnderlay {
+                noteFollowCandidate(id, control)
+                rootUnderlay.addSubview(control.view)
+            } else if let underlayDocument, control.view.superview !== underlayDocument {
+                noteFollowCandidate(id, control)
+                underlayDocument.addMedia(control.view)
+                var ancestor = e.parent
+                while let current = ancestor, current.kind != .scroll { ancestor = current.parent }
+                if let ancestor, let underlay = container?.view.underlay { applyContainerScale(underlay, scroll: ancestor) }
+            } else if let container, underlayDocument == nil, control.view.superview !== container.view.document {
                 noteFollowCandidate(id, control)
                 container.view.document.addMedia(control.view)
             } else if let raisedParent, control.view.superview !== raisedParent {
@@ -1739,10 +1836,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             } else if container == nil, raisedParent == nil, control.view.superview is LoomMediaScrollContainer.Document {
                 if let raisedView { addSubview(control.view, positioned: .below, relativeTo: raisedView) } else { addSubview(control.view) }
             }
-            let stampSize = layerlessFrame?.size ?? (e.kind == .media ? e.frame.size : .zero)
-            let stamp = NativeStamp(style: e.styleStamp, theme: appliedTheme.identity, size: stampSize,
-                                    listRow: tracksListMoveRows ? listMoveRowOwner(e) : nil)
-            if created || !resizeOnly || nativeStamps[id] != stamp {
+            if !(control is LoomNativeUnderlayControl), needsUpdate {
                 nativeStamps[id] = stamp
                 control.update(e, theme: appliedTheme, animated: !created)
             }
@@ -1800,7 +1894,17 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
                 pressedBy.views.add(control.view)
                 followPress(control.view, pressedBy, spring: nil)
             }
-            if e.kind == .media || e.kind == .colorPicker, container == nil || !mediaFollowsScroll { clipToRoundedAncestor(control.view, e, frame, in: presentationHost?.layer ?? container?.content, followsScroll: container != nil) }
+            if e.kind == .media || e.kind == .colorPicker, container == nil || !mediaFollowsScroll || underlayDocument != nil {
+                let protectedUnderlay = underlayDocument != nil || rootUnderlay != nil
+                clipToRoundedAncestor(control.view, e, frame, in: presentationHost?.layer ?? container?.content, followsScroll: container != nil, preservesMask: protectedUnderlay, includesRectangular: protectedUnderlay)
+                if underlayDocument != nil, let container, let underlay = container.view.underlay, let scroll = container.content.superlayer as? ScrollLayer {
+                    var ancestor = e.parent
+                    while let current = ancestor, current.renderObject as? ScrollLayer !== scroll { ancestor = current.parent }
+                    if let ancestor {
+                        clipToRoundedAncestor(underlay, ancestor, underlay.frame, includesRectangular: true, includesSelf: true)
+                    }
+                }
+            }
             if e.kind == .media, mediaFollowsScroll, raisedView == nil, scrollRaisedViews.isEmpty, let container,
                control.view.superview === container.view.document, hasStableFollowedMediaGeometry(e, id: id) {
                 var ancestor = e.parent
@@ -1831,6 +1935,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
                 n.view.removeFromSuperview()
             }
             retire(natives.removeValue(forKey: id))
+            underlayAvailability[id] = nil
             clipOwners[id] = nil
             followSuppressed[id] = nil
             nativeStamps[id] = nil
@@ -1842,10 +1947,16 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         if !scrollRaisedViews.isEmpty { placeScrollRaisedViews(&placedContainers) }
         syncNativeMotion()
         if !mediaContainers.isEmpty {
+            for c in mediaContainers.values { c.pruneUnderlay() }
             for (id, c) in mediaContainers where !placedContainers.contains(id) && c.document.subviews.isEmpty {
+                c.underlay?.removeFromSuperview()
                 c.removeFromSuperview()
                 mediaContainers[id] = nil
             }
+        }
+        if let rootNativeUnderlay, rootNativeUnderlay.subviews.isEmpty {
+            rootNativeUnderlay.removeFromSuperview()
+            self.rootNativeUnderlay = nil
         }
         if !reusableMedia.isEmpty {
             for (_, list) in reusableMedia {
@@ -1922,10 +2033,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
 
     func textField(for e: Element) -> NSTextField? { fields[ObjectIdentifier(e)] }
 
-    private func clipToRoundedAncestor(_ view: NSView, _ e: Element, _ frame: CGRect, in content: CALayer? = nil, followsScroll: Bool = false) {
+    private func clipToRoundedAncestor(_ view: NSView, _ e: Element, _ frame: CGRect, in content: CALayer? = nil, followsScroll: Bool = false, preservesMask: Bool = false, includesRectangular: Bool = false, includesSelf: Bool = false) {
         var paths: [CGPath] = []
         var owners: [ObjectIdentifier] = []
-        var ancestor = e.parent
+        var ancestor: Element? = includesSelf ? e : e.parent
         let flipsY = view.isFlipped != isFlipped
         while let candidate = ancestor {
             if followsScroll, candidate.kind == .scroll { break }
@@ -1933,7 +2044,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             guard candidate.style.clip else { continue }
             var corners = LoomCornerRadii(candidate.style.corners, fallback: candidate.style.cornerRadius)
             let maximum = corners.map { max($0.topLeading, $0.topTrailing, $0.bottomLeading, $0.bottomTrailing) } ?? candidate.style.cornerRadius
-            guard maximum > 0,
+            guard maximum > 0 || includesRectangular,
                   let rect = content.flatMap({ renderer.layerFrame(candidate, in: $0) }) ?? renderer.layerFrameInRoot(candidate) else { continue }
             let radius = corners?.masked == true ? maximum : min(maximum, min(rect.width, rect.height) / 2)
             guard !rect.insetBy(dx: radius, dy: 0).contains(frame), !rect.insetBy(dx: 0, dy: radius).contains(frame) else { continue }
@@ -1947,23 +2058,26 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
                     corners = flipped
                 }
             }
-            paths.append(corners?.path(local) ?? CGPath(roundedRect: local, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            paths.append(corners?.path(local) ?? (radius > 0 ? CGPath(roundedRect: local, cornerWidth: radius, cornerHeight: radius, transform: nil) : CGPath(rect: local, transform: nil)))
             owners.append(ObjectIdentifier(candidate))
         }
         clipOwners[ObjectIdentifier(e)] = owners.isEmpty ? nil : owners
 
         let maskName = LoomNativeFollow.clipMaskName
+        var originalMask = view.layer?.mask
+        while originalMask?.name == maskName { originalMask = originalMask?.mask }
         guard !paths.isEmpty else {
-            if view.layer?.mask?.name == maskName { view.layer?.mask = nil }
+            if view.layer?.mask?.name == maskName { view.layer?.mask = originalMask }
             return
         }
         view.wantsLayer = true
-        guard let layer = view.layer, layer.mask == nil || layer.mask?.name == maskName else { return }
+        guard let layer = view.layer, preservesMask || layer.mask == nil || layer.mask?.name == maskName else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        if originalMask != nil, layer.mask?.name != maskName { layer.mask = nil }
         var parent = layer
         for path in paths {
-            let mask = (parent.mask as? CAShapeLayer) ?? CAShapeLayer()
+            let mask = (parent.mask?.name == maskName ? parent.mask as? CAShapeLayer : nil) ?? CAShapeLayer()
             if parent.mask !== mask {
                 mask.name = maskName
                 parent.mask = mask
@@ -1972,7 +2086,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
             if mask.path != path { mask.path = path }
             parent = mask
         }
-        if parent.mask?.name == maskName { parent.mask = nil }
+        if parent.mask !== originalMask { parent.mask = originalMask }
         CATransaction.commit()
     }
 

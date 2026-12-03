@@ -2492,6 +2492,7 @@ final class ScrollLayer: LoomLayer {
         let size = CGRect(x: 0, y: 0, width: (contentSize.width * s).rounded() / s, height: (contentSize.height * s).rounded() / s)
         if content.bounds != size { content.bounds = size }
         mirrorDocument?.follow(content)
+        underlayDocument?.follow(content)
         let h = bounds.height
         guard !horizontal, showsIndicator, contentSize.height > h + 1 else {
             dropIndicatorFlash()
@@ -2664,7 +2665,7 @@ final class ScrollLayer: LoomLayer {
         let remaining = own.reduce(CGFloat(0)) { $0 + residual($1, at: now) }
         for r in own {
             content.removeAnimation(forKey: r.key)
-            mirror?.removeAnimation(forKey: r.key)
+            mirrors.forEach { $0.removeAnimation(forKey: r.key) }
         }
         records.removeAll()
         return remaining
@@ -2672,10 +2673,19 @@ final class ScrollLayer: LoomLayer {
 
     weak var mirrorDocument: LoomMediaScrollContainer.Document?
     var mirror: CALayer? { mirrorDocument?.layer }
+    weak var underlayDocument: LoomMediaScrollContainer.Document? {
+        didSet {
+            guard let layer = underlayDocument?.layer, underlayDocument !== oldValue else { return }
+            for key in content.animationKeys() ?? [] {
+                if let animation = content.animation(forKey: key) { layer.add(animation, forKey: key) }
+            }
+        }
+    }
+    var mirrors: [CALayer] { [mirror, underlayDocument?.layer].compactMap { $0 } }
 
     func addContentAnimation(_ a: CAAnimation, forKey key: String, counter: Bool = true) {
         content.add(a, forKey: key)
-        mirror?.add(a, forKey: key)
+        mirrors.forEach { $0.add(a, forKey: key) }
         if mirror == nil { noteContentMotion() }
         if let b = a as? CABasicAnimation, let from = (b.fromValue as? NSValue)?.pointValue {
             let record = Record(key: key, from: from.y, begin: localTime, animation: b)
@@ -2761,7 +2771,7 @@ final class ScrollLayer: LoomLayer {
         clearGlideLead()
         for key in content.animationKeys() ?? [] where key.hasPrefix(ScrollLayer.residualPrefix) || key.hasPrefix(LoomView.revealKey) {
             content.removeAnimation(forKey: key)
-            mirror?.removeAnimation(forKey: key)
+            mirrors.forEach { $0.removeAnimation(forKey: key) }
             followHub?.note(self)
         }
         for sub in content.sublayers ?? [] where sub.zPosition == 1 {

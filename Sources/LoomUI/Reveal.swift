@@ -137,7 +137,7 @@ extension ScrollLayer {
         if !keepMotion {
             for key in content.animationKeys() ?? [] where key.hasPrefix(LoomView.revealKey) {
                 content.removeAnimation(forKey: key)
-                mirror?.removeAnimation(forKey: key)
+                mirrors.forEach { $0.removeAnimation(forKey: key) }
                 followHub?.note(self)
             }
             for sub in content.sublayers ?? [] where sub.zPosition == 1 {

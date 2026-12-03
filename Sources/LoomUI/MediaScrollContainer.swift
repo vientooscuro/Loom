@@ -1,6 +1,21 @@
 import AppKit
 import LoomCore
 
+final class LoomRootNativeUnderlay: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.zPosition = LoomView.belowPlaneZ + 1
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityChildren() -> [Any]? { nil }
+}
+
 final class LoomMediaScrollContainer: NSView {
     final class Document: NSView {
         override var isFlipped: Bool { true }
@@ -88,6 +103,7 @@ final class LoomMediaScrollContainer: NSView {
 
     let document = Document()
     var followedOpacity: Float?
+    var underlay: LoomMediaScrollContainer?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -110,6 +126,27 @@ final class LoomMediaScrollContainer: NSView {
         if self.frame != frame { self.frame = frame }
         document.follow(content)
         document.raised?.fit(document.bounds)
+        underlay?.place(frame: frame, content: content)
+    }
+
+    func underlayDocument(in parent: NSView, scroll: ScrollLayer) -> Document {
+        if let underlay {
+            if scroll.underlayDocument !== underlay.document { scroll.underlayDocument = underlay.document }
+            return underlay.document
+        }
+        let v = LoomMediaScrollContainer(frame: frame)
+        v.layer?.zPosition = LoomView.belowPlaneZ + 1
+        parent.addSubview(v)
+        v.document.follow(scroll.content)
+        underlay = v
+        scroll.underlayDocument = v.document
+        return v.document
+    }
+
+    func pruneUnderlay() {
+        guard let underlay, underlay.document.subviews.isEmpty else { return }
+        underlay.removeFromSuperview()
+        self.underlay = nil
     }
 }
 

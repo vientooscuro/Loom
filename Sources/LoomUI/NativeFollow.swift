@@ -323,6 +323,7 @@ extension LoomView {
 
     func leavesVisibly(_ view: NSView) -> Bool {
         if view.superview === self { return true }
+        if let underlay = rootNativeUnderlay, view.superview === underlay { return view.frame.intersects(underlay.bounds) }
         if let raised = view.superview as? LoomRaisedView, raised.owner === self { return true }
         guard let document = view.superview as? LoomMediaScrollContainer.Document, let container = document.superview as? LoomMediaScrollContainer else { return false }
         return view.frame.offsetBy(dx: document.frame.minX, dy: document.frame.minY).intersects(container.bounds)
@@ -394,7 +395,7 @@ extension LoomView {
         for (id, control) in natives {
             guard let e = renderer.controls[id], e.kind == .media, let superview = control.view.superview else { continue }
             let document = superview as? LoomMediaScrollContainer.Document
-            guard superview === self || document != nil else { continue }
+            guard superview === self || superview === rootNativeUnderlay || document != nil else { continue }
             if !pending.contains(id) {
                 let mirrored = control.view.layer.map { followedTargets.contains($0) } ?? false
                     || (document?.superview?.layer).map { followedTargets.contains($0) } ?? false
@@ -422,7 +423,7 @@ extension LoomView {
             if let container = document?.superview as? LoomMediaScrollContainer {
                 var x = e.parent
                 while let y = x {
-                    if mediaContainers[ObjectIdentifier(y)] === container {
+                    if let candidate = mediaContainers[ObjectIdentifier(y)], candidate === container || candidate.underlay === container {
                         stop = ObjectIdentifier(y)
                         break
                     }
@@ -430,10 +431,11 @@ extension LoomView {
                 }
                 guard let stop, let scroll = x else { continue }
                 let want = (transforms ? 1 : 0) | (opacity ? 2 : 0)
-                let seen = processed[stop] ?? 0
+                let containerID = ObjectIdentifier(container)
+                let seen = processed[containerID] ?? 0
                 if seen & want != want, let containerLayer = container.layer, let space = containerLayer.superlayer ?? container.superview?.layer {
                     let union = seen | want
-                    processed[stop] = union
+                    processed[containerID] = union
                     let unionTransforms = union & 1 != 0, unionOpacity = union & 2 != 0
                     let unionPaths = unionTransforms ? (unionOpacity ? LoomNativeFollow.layerPaths : LoomNativeFollow.transformPaths) : (unionOpacity ? LoomNativeFollow.opacityPaths : LoomNativeFollow.none)
                     let outer = followedMotion(from: scroll, until: nil, target: containerLayer, space: space, own: nil, appearing: nil, ownContent: scroll, paths: unionPaths, transforms: unionTransforms, opacity: unionOpacity)
@@ -556,6 +558,7 @@ extension LoomView {
     func applyContainerScale(_ container: LoomMediaScrollContainer, scroll: Element) {
         guard nativesFollowAncestorScale, let layer = container.layer else { return }
         setStaticScale(hasStaticScale(from: scroll) ? staticScale(from: scroll, target: layer) : CATransform3DIdentity, on: layer)
+        if let underlay = container.underlay { applyContainerScale(underlay, scroll: scroll) }
     }
 
     func staticScale(from start: Element, target: CALayer) -> CATransform3D {

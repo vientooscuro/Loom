@@ -70,7 +70,7 @@ extension LoomView {
 
     public func scrollContentLayers(of e: Element) -> [CALayer] {
         guard let s = e.renderObject as? ScrollLayer else { return [] }
-        return [s.content] + (s.mirror.map { [$0] } ?? [])
+        return [s.content] + s.mirrors
     }
 
     @discardableResult

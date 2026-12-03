@@ -240,7 +240,7 @@ extension ScrollLayer {
         dropTrackingBlend()
         let key = LoomLayerScrolling.glideKey
         content.add(a, forKey: key)
-        mirror?.add(a, forKey: key)
+        mirrors.forEach { $0.add(a, forKey: key) }
         if !counterKeys.contains(key) {
             if counterKeys.count > 32 { counterKeys = counterKeys.filter { content.animation(forKey: $0) != nil } }
             counterKeys.insert(key)
@@ -277,7 +277,7 @@ extension ScrollLayer {
         a.fillMode = .backwards
         let key = LoomLayerScrolling.trackingBlendKey
         content.add(a, forKey: key)
-        mirror?.add(a, forKey: key)
+        mirrors.forEach { $0.add(a, forKey: key) }
         for sub in content.sublayers ?? [] where sub.zPosition == 1 { ScrollLayer.counter(a, key: key, on: sub) }
         LoomGlideTrace.log("blend moved=\(LoomGlideTrace.f(moved)) from=\(LoomGlideTrace.f(from)) begin=\(String(format: "%.4f", start - LoomTraceClock.origin)) duration=\(String(format: "%.4f", duration)) now=\(String(format: "%.4f", CACurrentMediaTime() - LoomTraceClock.origin))")
         trackingBlend = LoomTrackingBlend(from: from, begin: start, duration: duration)
@@ -289,7 +289,7 @@ extension ScrollLayer {
         trackingBlend = nil
         let key = LoomLayerScrolling.trackingBlendKey
         content.removeAnimation(forKey: key)
-        mirror?.removeAnimation(forKey: key)
+        mirrors.forEach { $0.removeAnimation(forKey: key) }
         for sub in content.sublayers ?? [] where sub.zPosition == 1 { sub.removeAnimation(forKey: ScrollLayer.pinPrefix + key) }
     }
 
@@ -301,7 +301,7 @@ extension ScrollLayer {
         glideBehind = 0
         let key = LoomLayerScrolling.glideKey
         content.removeAnimation(forKey: key)
-        mirror?.removeAnimation(forKey: key)
+        mirrors.forEach { $0.removeAnimation(forKey: key) }
         counterKeys.remove(key)
         for sub in content.sublayers ?? [] where sub.zPosition == 1 {
             sub.removeAnimation(forKey: ScrollLayer.pinPrefix + key)

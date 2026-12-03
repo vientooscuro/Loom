@@ -19,6 +19,10 @@ public protocol LoomNativePlaybackControl: LoomNativeControl {
     func setPlayable(_ playable: Bool)
 }
 
+public protocol LoomNativeUnderlayControl: LoomNativeControl {
+    func underlayAvailabilityChanged(_ available: Bool)
+}
+
 public protocol LoomNativeMotionControl: LoomNativeControl {
     var appearanceSpringPivot: CGPoint? { get }
     func move(to frame: CGRect, curve: LoomCurve?)

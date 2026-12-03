@@ -4,7 +4,7 @@ import XCTest
 @testable import LoomCore
 @testable import LoomUI
 
-private final class FollowedNative: LoomNativeControl {
+private class FollowedNative: LoomNativeControl {
     let view = NSView()
     let followsAncestorOpacity: Bool
     let followsAncestorMotion: Bool
@@ -17,6 +17,23 @@ private final class FollowedNative: LoomNativeControl {
     func update(_ element: Element, theme: LoomTheme, animated: Bool) {}
 }
 
+private final class FollowedUnderlay: FollowedNative, LoomNativeUnderlayControl {
+    var availability: [Bool] = []
+    var source = ""
+    var availabilitySources: [String] = []
+    let originalMask = CALayer()
+    override init(followsOpacity: Bool = true, followsMotion: Bool = true) {
+        super.init(followsOpacity: followsOpacity, followsMotion: followsMotion)
+        view.wantsLayer = true
+        view.layer?.mask = originalMask
+    }
+    override func update(_ element: Element, theme: LoomTheme, animated: Bool) { source = element.style.image }
+    func underlayAvailabilityChanged(_ available: Bool) {
+        availability.append(available)
+        availabilitySources.append(source)
+    }
+}
+
 final class NativeFollowTests: XCTestCase {
     private var windows: [NSWindow] = []
 
@@ -26,11 +43,15 @@ final class NativeFollowTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeView(_ source: String, scrolls: Bool = true, followsOpacity: Bool = true, followsMotion: Bool = true) throws -> LoomView {
+    private func makeView(_ source: String, scrolls: Bool = true, followsOpacity: Bool = true, followsMotion: Bool = true, underlay: Bool = false) throws -> LoomView {
         let view = LoomView(document: try Document(data: LoomCompiler.compile(source).encoded()), frame: NSRect(x: 0, y: 0, width: 300, height: 400))
+        if underlay { view.backgroundToken = "clear" }
         view.hostedViewsFollowScroll = scrolls
         view.mediaFollowsScroll = scrolls
-        view.media = { _, _ in FollowedNative(followsOpacity: followsOpacity, followsMotion: followsMotion) }
+        view.media = { element, _ in
+            if underlay && element.style.image.hasPrefix("glass") { return FollowedUnderlay(followsOpacity: followsOpacity, followsMotion: followsMotion) }
+            return FollowedNative(followsOpacity: followsOpacity, followsMotion: followsMotion)
+        }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = view
@@ -60,6 +81,177 @@ final class NativeFollowTests: XCTestCase {
         let all = mirrors(layer)
         XCTAssertEqual(all.count, 1, "\(all.keys)")
         return try XCTUnwrap(all.values.first as? CAPropertyAnimation)
+    }
+
+    func testUnderlayAndMediaBothFollowScrollAncestorOpacityAndMotion() throws {
+        let view = try makeView(#"""
+        state dim = false
+        ScrollView {
+            VStack(spacing: 0) {
+                Media("glass").frame(height: 50).fillWidth().id("glass")
+                Media("media").frame(height: 50).fillWidth().id("media")
+            }
+        }.opacity(dim ? 0.4 : 1).id("feed")
+        """#, underlay: true)
+        let container = try XCTUnwrap(view.mediaContainers.values.first)
+        let underlay = try XCTUnwrap(container.underlay)
+        XCTAssertEqual(underlay.layer?.zPosition, LoomView.belowPlaneZ + 1)
+        view.runtime.set("dim", .bool(true))
+        view.updateNow()
+        XCTAssertEqual(container.layer?.opacity ?? 0, 0.4, accuracy: 0.0001)
+        XCTAssertEqual(underlay.layer?.opacity ?? 0, 0.4, accuracy: 0.0001)
+        let feed = try XCTUnwrap(view.element(id: "feed")?.renderObject as? ScrollLayer)
+        let curve = LoomCurve(kind: .spring(mass: 3, stiffness: 1000, damping: 500, springDuration: 0.5), duration: 0.5, delay: 0)
+        feed.add(curve.animation(keyPath: "transform", from: NSValue(caTransform3D: CATransform3DMakeTranslation(0, 40, 0))), forKey: "transform")
+        view.syncNativesAfterPluginMove()
+        for layer in [container.layer, underlay.layer] {
+            let animation = try XCTUnwrap(try single(layer) as? CASpringAnimation)
+            let from = try XCTUnwrap((animation.fromValue as? NSValue)?.caTransform3DValue)
+            XCTAssertEqual(from.m42, 40, accuracy: 0.001)
+        }
+    }
+
+    func testUnderlayOutsideScrollDoesNotCoverContent() throws {
+        let view = try makeView(#"""
+        Media("glass").frame(height: 50).fillWidth().id("glass")
+        """#, scrolls: false, underlay: true)
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let native = try XCTUnwrap(view.nativeView(for: element))
+        XCTAssertNil(native.superview)
+    }
+
+    func testRootUnderlayRequiresOptInAndTransparentBackground() throws {
+        let view = try makeView(#"""
+        Media("glass").frame(width: 80, height: 80).id("glass")
+        """#, scrolls: false, underlay: true)
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        XCTAssertEqual(control.availability, [false])
+        view.backgroundToken = "clear"
+        view.allowsRootNativeUnderlays = true
+        let underlay = try XCTUnwrap(view.rootNativeUnderlay)
+        XCTAssertTrue(control.view.superview === underlay)
+        XCTAssertEqual(control.availability, [false, true])
+        XCTAssertEqual(underlay.layer?.zPosition, LoomView.belowPlaneZ + 1)
+        XCTAssertEqual(underlay.frame, view.bounds)
+        XCTAssertNil(underlay.hitTest(.zero))
+        view.backgroundToken = "background"
+        XCTAssertEqual(control.availability, [false, true, false])
+        XCTAssertNil(control.view.superview)
+        XCTAssertNil(view.rootNativeUnderlay)
+    }
+
+    func testRootUnderlayPreservesNativeMaskInsideRoundedClip() throws {
+        let view = try makeView(#"""
+        ZStack(alignment: .topLeading) {
+            Media("glass").frame(width: 100, height: 100).id("glass")
+        }.frame(width: 100, height: 100).cornerRadius(30).clip()
+        """#, scrolls: false, underlay: true)
+        view.backgroundToken = "clear"
+        view.allowsRootNativeUnderlays = true
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        let mask = try XCTUnwrap(control.view.layer?.mask)
+        XCTAssertEqual(mask.name, LoomNativeFollow.clipMaskName)
+        XCTAssertTrue(mask.mask === control.originalMask)
+    }
+
+    func testRootUnderlayRejectsPaintedAncestorAndRecoversWhenCleared() throws {
+        let view = try makeView(#"""
+        state filled = true
+        VStack {
+            Media("glass").frame(width: 80, height: 80).id("glass")
+        }.background(filled ? "card" : "clear")
+        """#, scrolls: false, underlay: true)
+        view.backgroundToken = "clear"
+        view.allowsRootNativeUnderlays = true
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        XCTAssertEqual(control.availability, [false])
+        XCTAssertNil(control.view.superview)
+        view.runtime.set("filled", .bool(false))
+        view.updateNow()
+        XCTAssertEqual(control.availability, [false, true])
+        XCTAssertTrue(control.view.superview === view.rootNativeUnderlay)
+    }
+
+    func testRootUnderlayReevaluatesBackgroundTokenAfterThemeRecolor() throws {
+        let view = try makeView(#"""
+        Media("glass").frame(width: 80, height: 80).id("glass")
+        """#, scrolls: false, underlay: true)
+        var theme = view.theme
+        theme.colors["underlay-probe"] = NSColor.clear.cgColor
+        view.theme = theme
+        view.backgroundToken = "underlay-probe"
+        view.allowsRootNativeUnderlays = true
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        XCTAssertEqual(control.availability, [false, true])
+        theme.colors["underlay-probe"] = NSColor.black.cgColor
+        view.theme = theme
+        view.updateNow()
+        XCTAssertEqual(control.availability, [false, true, false])
+        XCTAssertNil(control.view.superview)
+    }
+
+    func testUnderlayAndHostedRowUseSeparatePlanesInSameScroll() throws {
+        let view = try makeView(#"""
+        ScrollView {
+            ZStack(alignment: .topLeading) {
+                Media("glass").frame(width: 80, height: 80).id("glass")
+                Media("hosted-row").frame(width: 100, height: 100).id("hosted")
+            }.frame(width: 100, height: 100)
+        }.fillWidth().fillHeight()
+        """#, underlay: true)
+        let container = try XCTUnwrap(view.mediaContainers.values.first)
+        let underlay = try XCTUnwrap(container.underlay)
+        let glassElement = try XCTUnwrap(view.element(id: "glass"))
+        let hostedElement = try XCTUnwrap(view.element(id: "hosted"))
+        let glass = try XCTUnwrap(view.nativeView(for: glassElement))
+        let hosted = try XCTUnwrap(view.nativeView(for: hostedElement))
+        XCTAssertTrue(glass.superview === underlay.document)
+        XCTAssertTrue(hosted.superview === container.document)
+        XCTAssertLessThan(underlay.layer?.zPosition ?? 0, container.layer?.zPosition ?? 0)
+        XCTAssertEqual(underlay.document.frame, container.document.frame)
+    }
+
+    func testUnderlayReportsUnsupportedAndRecoversWhenScrollHostingIsEnabled() throws {
+        let view = try makeView(#"""
+        state source = "glass-old"
+        ScrollView { Media(source).frame(width: 100, height: 100).id("glass") }.fillWidth().fillHeight()
+        """#, scrolls: false, underlay: true)
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        XCTAssertEqual(control.availability, [false])
+        XCTAssertEqual(control.availabilitySources, ["glass-old"])
+        XCTAssertNil(control.view.superview)
+        view.runtime.set("source", .string("glass-new"))
+        view.updateNow()
+        XCTAssertEqual(control.source, "glass-new")
+        XCTAssertEqual(control.availability, [false, false])
+        XCTAssertEqual(control.availabilitySources, ["glass-old", "glass-new"])
+        view.syncNativesAfterPluginMove()
+        XCTAssertEqual(control.availability, [false, false])
+        view.hostedViewsFollowScroll = true
+        view.updateNow()
+        XCTAssertEqual(control.availability, [false, false, true])
+        XCTAssertEqual(control.availabilitySources, ["glass-old", "glass-new", "glass-new"])
+        XCTAssertNotNil(control.view.superview)
+    }
+
+    func testUnderlayPreservesItsShapeMaskInsideRoundedClip() throws {
+        let view = try makeView(#"""
+        ScrollView {
+            ZStack(alignment: .topLeading) {
+                Media("glass").frame(width: 100, height: 100).id("glass")
+            }.frame(width: 100, height: 100).cornerRadius(30).clip()
+        }.fillWidth().fillHeight()
+        """#, underlay: true)
+        let element = try XCTUnwrap(view.element(id: "glass"))
+        let control = try XCTUnwrap(view.nativeControl(for: element) as? FollowedUnderlay)
+        let mask = try XCTUnwrap(control.view.layer?.mask)
+        XCTAssertEqual(mask.name, LoomNativeFollow.clipMaskName)
+        XCTAssertTrue(mask.mask === control.originalMask)
     }
 
     func testFeedJumpSpringOfTheScrollViewIsMirroredOntoItsMediaContainer() throws {
