@@ -469,6 +469,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
     }
 
     private func refreshAfterReveal(_ refresh: () -> Void) {
+        defer {
+            if !renderer.viewportImages.isEmpty { scheduleViewportImagePlacement() }
+        }
         guard pendingTheme != nil, !isHiddenOrHasHiddenAncestor else {
             refresh()
             return
@@ -479,6 +482,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         if scheduled, committed, !updating { update(force: false) }
         refresh()
         CATransaction.commit()
+    }
+
+    func scheduleViewportImagePlacement() {
+        guard window != nil, let rootLayer = layer as? LoomRootLayer, rootLayer.placeViewportImagesAfterLayout == nil else { return }
+        rootLayer.placeViewportImagesAfterLayout = { [weak self] in self?.renderer.placeViewportImages() }
+        rootLayer.setNeedsLayout()
     }
 
     private func applyTheme(_ next: LoomTheme, force: Bool = false) {

@@ -88,10 +88,11 @@ final class ViewportImageTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func view(mode: String, attached: Bool = true) throws -> (LoomView, CGImage) {
+    private func view(mode: String, attached: Bool = true, masked: Bool = false) throws -> (LoomView, CGImage) {
         let image = try gradient()
         var theme = LoomTheme.light
         theme.images = { name in name == "grad" ? image : nil }
+        let mask = masked ? #".mask(image: "grad", slice: "slice 0 0 0 0", assetScale: 1, flipOwner: true)"# : ""
         let source = """
         state attached = true
         state imageOffset = 0
@@ -99,7 +100,7 @@ final class ViewportImageTests: XCTestCase {
             VStack(spacing: 0) {
                 Rect().frame(width: 200, height: 300)
                 if attached {
-                    Image("grad").contentMode("\(mode)").frame(width: 100, height: 40).offset(y: imageOffset).id("v")
+                    Image("grad").contentMode("\(mode)").frame(width: 100, height: 40).offset(y: imageOffset).id("v")\(mask)
                 }
                 Rect().frame(width: 200, height: 900)
             }
@@ -199,6 +200,87 @@ final class ViewportImageTests: XCTestCase {
         XCTAssertEqual(moved.minY, opening.minY - 8)
         XCTAssertEqual(image.contentsRect, Renderer.viewportContentsRect(layerRect: moved, attached: attached,
                                                                        contentsFlipped: image.contentsAreFlipped()))
+    }
+
+    func testRevealedViewportImageResamplesAfterItsBackingOrientationChanges() throws {
+        let attached = CGRect(x: 0, y: -30, width: 200, height: 460)
+        let (view, _) = try view(mode: "viewport 0 -30 200 460", masked: true)
+        let host = NSView(frame: view.frame)
+        host.wantsLayer = true
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.addSubview(view)
+        window.orderFront(nil)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        let (image, scroll) = try layers(view)
+        let hostLayer = try XCTUnwrap(host.layer)
+        let initialOrientation = image.contentsAreFlipped()
+        let initialPosition = scroll.convert(image.bounds, from: image)
+        let renders = view.renderer.renders
+
+        view.isHidden = true
+        hostLayer.isGeometryFlipped.toggle()
+        view.isHidden = false
+        CATransaction.flush()
+
+        XCTAssertNotEqual(image.contentsAreFlipped(), initialOrientation)
+        XCTAssertEqual(scroll.convert(image.bounds, from: image), initialPosition)
+        XCTAssertEqual(view.renderer.renders, renders)
+        let expected = Renderer.viewportContentsRect(layerRect: initialPosition, attached: attached,
+                                                     contentsFlipped: image.contentsAreFlipped())
+        XCTAssertEqual(image.contentsRect, expected)
+    }
+
+    func testFirstMountResamplesWhenTheParentBackingFlips() throws {
+        try checkFirstMount(imageLoadedBeforeMount: true)
+    }
+
+    func testFirstMountResamplesAnImageLoadedWhileMounting() throws {
+        try checkFirstMount(imageLoadedBeforeMount: false)
+    }
+
+    private func checkFirstMount(imageLoadedBeforeMount: Bool) throws {
+        let attached = CGRect(x: 0, y: -30, width: 200, height: 460)
+        let (view, _) = try view(mode: "viewport 0 -30 200 460", attached: imageLoadedBeforeMount, masked: true)
+        let host = FlippedHost(frame: view.frame)
+        host.wantsLayer = true
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = NSView(frame: view.frame)
+        content.wantsLayer = true
+        window.contentView = content
+        content.addSubview(host)
+        window.orderFront(nil)
+        window.displayIfNeeded()
+        CATransaction.flush()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        host.addSubview(view)
+        if !imageLoadedBeforeMount {
+            view.runtime.set("attached", .bool(true))
+            view.updateNow()
+        }
+        let (image, scroll) = try layers(view)
+        let initialOrientation = image.contentsAreFlipped()
+        let hostLayer = try XCTUnwrap(host.layer)
+        hostLayer.isGeometryFlipped.toggle()
+        CATransaction.flush()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        XCTAssertNotEqual(image.contentsAreFlipped(), initialOrientation)
+        let expected = Renderer.viewportContentsRect(layerRect: scroll.convert(image.bounds, from: image),
+                                                     attached: attached, contentsFlipped: image.contentsAreFlipped())
+        XCTAssertEqual(image.contentsRect, expected)
+    }
+
+    private final class FlippedHost: NSView {
+        override var isFlipped: Bool { true }
     }
 
     func testContentResidualsAreCounteredOnTheAttachedImage() throws {

@@ -190,6 +190,14 @@ final class LoomGlass {
 
 final class LoomRootLayer: CALayer {
     var pinned = Set<ObjectIdentifier>()
+    var placeViewportImagesAfterLayout: (() -> Void)?
+
+    override func layoutSublayers() {
+        super.layoutSublayers()
+        let place = placeViewportImagesAfterLayout
+        placeViewportImagesAfterLayout = nil
+        place?()
+    }
 
     private func isPinned(_ layer: CALayer) -> Bool {
         !pinned.isEmpty && pinned.contains(ObjectIdentifier(layer))

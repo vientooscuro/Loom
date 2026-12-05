@@ -3118,10 +3118,12 @@ extension Renderer {
     func noteViewportImage(_ e: Element, _ l: LoomLayer) {
         let id = ObjectIdentifier(l)
         if let rect = Renderer.viewportRect(e.style.contentMode) {
+            let first = viewportImages.isEmpty
             var all: [ObjectIdentifier: ViewportImage] = [:]
             swap(&all, &viewportImages)
             all[id] = ViewportImage(element: e, layer: l, rect: rect)
             swap(&all, &viewportImages)
+            if first { (hostView as? LoomView)?.scheduleViewportImagePlacement() }
         } else if !viewportImages.isEmpty, takeViewportImage(id) != nil {
             Renderer.resetViewport(l)
         }
