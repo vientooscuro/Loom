@@ -94,11 +94,12 @@ final class ViewportImageTests: XCTestCase {
         theme.images = { name in name == "grad" ? image : nil }
         let source = """
         state attached = true
+        state imageOffset = 0
         ScrollView {
             VStack(spacing: 0) {
                 Rect().frame(width: 200, height: 300)
                 if attached {
-                    Image("grad").contentMode("\(mode)").frame(width: 100, height: 40).id("v")
+                    Image("grad").contentMode("\(mode)").frame(width: 100, height: 40).offset(y: imageOffset).id("v")
                 }
                 Rect().frame(width: 200, height: 900)
             }
@@ -181,6 +182,23 @@ final class ViewportImageTests: XCTestCase {
         XCTAssertTrue(attachedView.renderer.viewportImages.isEmpty)
         XCTAssertEqual(image.contentsRect, CGRect(x: 0, y: 0, width: 1, height: 1))
         XCTAssertFalse((image.animationKeys() ?? []).contains { $0.hasPrefix(Renderer.viewportPrefix) })
+    }
+
+    func testViewportImageResamplesWhenOnlyItsOffsetChanges() throws {
+        let attached = CGRect(x: 0, y: -30, width: 200, height: 460)
+        let (view, _) = try view(mode: "viewport 0 -30 200 460")
+        let (image, scroll) = try layers(view)
+        let opening = scroll.convert(image.bounds, from: image)
+        let renders = view.renderer.renders
+
+        view.runtime.set("imageOffset", .int(-8))
+        view.updateNow()
+
+        let moved = scroll.convert(image.bounds, from: image)
+        XCTAssertEqual(view.renderer.renders, renders)
+        XCTAssertEqual(moved.minY, opening.minY - 8)
+        XCTAssertEqual(image.contentsRect, Renderer.viewportContentsRect(layerRect: moved, attached: attached,
+                                                                       contentsFlipped: image.contentsAreFlipped()))
     }
 
     func testContentResidualsAreCounteredOnTheAttachedImage() throws {

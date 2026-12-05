@@ -1473,11 +1473,15 @@ final class Renderer {
             return !element.touched && !hasPendingImagePriorities && liveGlassGroups.isEmpty && mediaDust.count == 0
         }
         var outer = false
+        var viewportPositionChanged = false
         for e in changed {
             guard e.rendered, e.dirty.rawValue != 0, e.dirty.isSubset(of: Dirty.motion), e.children.isEmpty,
                   let l = e.renderObject as? LoomLayer, l.owner === e, l.shader == nil, l.surface == nil, l.keyframes == nil,
                   e.kind != .textField, e.kind != .particles, !(l is ScrollLayer), !(l is FlatLayer), !hostsNative(e.kind), l.superlayer != nil else { return false }
             if !outer, !l.motionActionless { outer = true }
+            if e.dirty.contains(.transform), !viewportImages.isEmpty, viewportImages[ObjectIdentifier(l)] != nil {
+                viewportPositionChanged = true
+            }
         }
         animation = 0
         animatesEverything = false
@@ -1526,6 +1530,7 @@ final class Renderer {
             gradientSpaces.resample(in: root)
             CATransaction.commit()
         }
+        if viewportPositionChanged { placeViewportImages() }
         if outer { CATransaction.commit() }
         return true
     }
