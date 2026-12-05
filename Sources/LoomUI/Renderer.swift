@@ -1255,6 +1255,7 @@ final class Renderer {
             || offsets[realized.upperBound] > bottom + retained || margin > padding
         layer.lastOffset = scroll.scrollOffset
         layer.apply(offset: scroll.scrollOffset, contentSize: scroll.contentSize)
+        if !viewportImages.isEmpty { placeViewportImages() }
         return (layer, needsPrefetch)
     }
 

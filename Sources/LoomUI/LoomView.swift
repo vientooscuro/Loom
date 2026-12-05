@@ -5108,6 +5108,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.apply(offset: scroll.scrollOffset, contentSize: scroll.contentSize)
+        if !renderer.viewportImages.isEmpty { renderer.placeViewportImages() }
         CATransaction.commit()
         return true
     }

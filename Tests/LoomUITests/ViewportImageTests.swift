@@ -6,6 +6,69 @@ import XCTest
 @testable import LoomUI
 
 final class ViewportImageTests: XCTestCase {
+    func testViewportImagesFollowProgrammaticScrollInsideRealizedRows() throws {
+        try checkProgrammaticScroll(coalesced: true)
+    }
+
+    func testViewportImagesFollowCoveredListMove() throws {
+        try checkProgrammaticScroll(coalesced: false)
+    }
+
+    private func checkProgrammaticScroll(coalesced: Bool) throws {
+        let source = """
+        state rows = []
+        ScrollView {
+            List(spacing: 0) {
+                for row in rows key row {
+                    ZStack(alignment: .topLeading) {
+                        Image("grad").contentMode("viewport 0 -30 200 460").frame(width: 100, height: 44)
+                            .mask(image: "grad", slice: "slice 0 0 0 0", assetScale: 1, flipOwner: true)
+                    }.frame(height: 44).fillWidth().id("row\\(row)")
+                }
+            }
+        }.frame(width: 200, height: 400)
+        """
+        var theme = LoomTheme.light
+        let image = try gradient()
+        theme.images = { _ in image }
+        let rows: [Value] = (0..<100).map { .int($0) }
+        let view = LoomView(document: try LoomCompiler.compile(source), theme: theme,
+                            frame: NSRect(x: 0, y: 0, width: 200, height: 400), trust: .app)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        view.hostedViewsFollowScroll = true
+        view.updatesNativeContentOnScroll = false
+        view.coalescesListScrollUpdates = coalesced
+        view.renderer.flattenRows = false
+        view.runtime.set("rows", .list(rows))
+        view.updateNow()
+        XCTAssertFalse(view.renderer.viewportImages.isEmpty, "viewport image registered on opening")
+        let scroll = try XCTUnwrap(view.firstScroll())
+        view.scroll(scroll, toOffset: 50, animated: false)
+        let renders = view.renderer.renders
+        if coalesced {
+            view.scroll(scroll, toOffset: 51, animated: false)
+            XCTAssertEqual(view.renderer.renders, renders)
+        } else {
+            scroll.scrollOffset.y += 1
+            scroll.touched = false
+            view.renderer.createMargin = 0
+            let moved = view.renderer.moveCoveredList(scroll, padding: 0, margin: 0, keep: 0, refill: 0, layerOnly: false)
+            XCTAssertNotNil(moved)
+        }
+        let layer = try XCTUnwrap(view.renderer.viewportImages.values.compactMap(\.layer).first {
+            guard let parent = Renderer.viewport(of: $0) else { return false }
+            return parent.bounds.intersects(parent.convert($0.bounds, from: $0))
+        })
+        let parent = try XCTUnwrap(Renderer.viewport(of: layer))
+        XCTAssertTrue(layer.isGeometryFlipped)
+        let expected = Renderer.viewportContentsRect(layerRect: parent.convert(layer.bounds, from: layer),
+                                                      attached: CGRect(x: 0, y: -30, width: 200, height: 460),
+                                                      contentsFlipped: layer.contentsAreFlipped())
+        XCTAssertEqual(layer.contentsRect, expected)
+    }
     private final class ClosureLink: NSObject {
         let action: () -> Void
 
